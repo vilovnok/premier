@@ -110,6 +110,18 @@ def normalize_criterion_name(name):
         return None
 
     normalized = " ".join(name.split())
+
+    # Убираем нумерацию в начале названия:
+    # 1. Название
+    # 1) Название
+    # 1 - Название
+    normalized = re.sub(
+        r"^\d+\s*[.)\-–—:]\s*",
+        "",
+        normalized
+    )
+
+    # Нормализация ё/е.
     normalized = normalized.replace("ё", "е").replace("Ё", "Е")
 
     return CRITERION_ALIASES.get(normalized, normalized)

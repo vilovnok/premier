@@ -181,10 +181,10 @@ def process_item(index: int, item: dict, args) -> dict:
 def get_output_path(args) -> Path:
     """
     Формирует путь:
-    results/{model}_{pool}/results.json
+    results/{model}/result_{pool}.json
     """
 
-    match = re.search(r"_(\d+)\.json$", args.input.name)
+    match = re.search(r"golden_(\d+)\.json$", args.input.name)
 
     if not match:
         raise ValueError(
@@ -200,10 +200,10 @@ def get_output_path(args) -> Path:
         args.model,
     )
 
-    output_dir = PROJECT_ROOT / "results" / f"{model_name}_{pool}"
+    output_dir = PROJECT_ROOT / "results" / model_name
     output_dir.mkdir(parents=True, exist_ok=True)
 
-    return output_dir / "results.json"
+    return output_dir / f"result_{pool}.json"
 
 
 # ============================================================

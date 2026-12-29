@@ -112,7 +112,7 @@ def normalize_criterion_name(name):
     if not isinstance(name, str):
         return None
 
-    return " ".join(name.split())
+    return " ".join(name.split()).replace("ё", "е").replace("Ё", "Е")
 
 # ============================================================
 # METRICS

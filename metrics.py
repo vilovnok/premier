@@ -164,6 +164,12 @@ def update_counter(counter, golden, prediction):
     elif golden == 1 and prediction == 0:
         counter["fn"] += 1
 
+def is_valid_criterion(name):
+    """
+    Проверяет, является ли элемент полноценным критерием.
+    fork исключается из классификации.
+    """
+    return isinstance(name, str) and name.strip().lower() != "fork"
 
 # ============================================================
 # PROCESSING
@@ -199,7 +205,12 @@ def process_results(input_data):
         golden = item.get("golden") or {}
         prediction = item.get("prediction") or {}
 
-        golden_criteria = golden.get("output_criteria") or []
+        golden_criteria = [
+            criterion
+            for criterion in (golden.get("output_criteria") or [])
+            if isinstance(criterion, dict)
+            and is_valid_criterion(criterion.get("name"))
+        ]
 
         # По умолчанию диалог не считается полностью совпавшим.
         dialogue_exact_match = True
@@ -239,8 +250,7 @@ def process_results(input_data):
 
             name = criterion.get("name")
 
-            if not isinstance(name, str):
-                dialogue_exact_match = False
+            if not is_valid_criterion(name):
                 continue
 
             name = name.strip()

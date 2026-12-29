@@ -172,6 +172,15 @@ def update_counter(counter, golden, prediction):
 def process_results(input_data):
     """
     Сопоставляет golden и prediction по названию критерия.
+
+    overall:
+        Доля диалогов, в которых совпали все критерии.
+
+    micro_average:
+        Метрики по всем отдельным сравнениям критериев.
+
+    macro_average:
+        Средние метрики по отдельным критериям.
     """
 
     criterion_counters = defaultdict(create_counter)
@@ -182,12 +191,18 @@ def process_results(input_data):
     missing_criteria = 0
     invalid_answers = 0
 
+    # Для overall.
+    exact_matches = 0
+
     for item in input_data:
 
         golden = item.get("golden") or {}
         prediction = item.get("prediction") or {}
 
         golden_criteria = golden.get("output_criteria") or []
+
+        # По умолчанию диалог не считается полностью совпавшим.
+        dialogue_exact_match = True
 
         # Извлекаем ответ модели.
         try:
@@ -208,27 +223,68 @@ def process_results(input_data):
 
         processed += 1
 
+        # Пустой список критериев не считается полным совпадением.
+        if not golden_criteria:
+            dialogue_exact_match = False
+
         # Индексируем предсказания по названию критерия.
         prediction_map = {}
+        duplicate_predictions = set()
 
         for criterion in prediction_criteria:
+
+            if not isinstance(criterion, dict):
+                dialogue_exact_match = False
+                continue
+
             name = criterion.get("name")
 
-            if isinstance(name, str):
-                prediction_map[name.strip()] = criterion
+            if not isinstance(name, str):
+                dialogue_exact_match = False
+                continue
+
+            name = name.strip()
+
+            if name in prediction_map:
+                duplicate_predictions.add(name)
+
+            prediction_map[name] = criterion
+
+        # Проверяем дополнительные критерии в ответе модели.
+        golden_names = {
+            c.get("name", "").strip()
+            for c in golden_criteria
+            if isinstance(c, dict)
+            and isinstance(c.get("name"), str)
+        }
+
+        for name in prediction_map:
+            if name not in golden_names:
+                missing_criteria += 1
+                dialogue_exact_match = False
+
+        # Дублирующиеся критерии также означают несовпадение.
+        if duplicate_predictions:
+            dialogue_exact_match = False
 
         # Сравниваем каждый golden-критерий.
         for golden_criterion in golden_criteria:
 
+            if not isinstance(golden_criterion, dict):
+                dialogue_exact_match = False
+                continue
+
             name = golden_criterion.get("name")
 
             if not isinstance(name, str):
+                dialogue_exact_match = False
                 continue
 
             name = name.strip()
 
             if name not in prediction_map:
                 missing_predictions += 1
+                dialogue_exact_match = False
                 continue
 
             predicted_criterion = prediction_map[name]
@@ -243,43 +299,64 @@ def process_results(input_data):
 
             if golden_answer is None or predicted_answer is None:
                 invalid_answers += 1
+                dialogue_exact_match = False
                 continue
 
+            # Сравнение для overall.
+            if golden_answer != predicted_answer:
+                dialogue_exact_match = False
+
+            # Счётчики для метрик отдельных критериев.
             update_counter(
                 criterion_counters[name],
                 golden_answer,
                 predicted_answer,
             )
 
-        # Проверяем наличие дополнительных критериев в ответе модели.
-        golden_names = {
-            c.get("name", "").strip()
-            for c in golden_criteria
-            if isinstance(c.get("name"), str)
-        }
+        # Полное совпадение всех критериев диалога.
+        if dialogue_exact_match:
+            exact_matches += 1
 
-        for name in prediction_map:
-            if name not in golden_names:
-                missing_criteria += 1
+    # ========================================================
+    # OVERALL — EXACT MATCH ACCURACY
+    # ========================================================
 
-    # Метрики по каждому критерию.
+    total_dialogues = len(input_data)
+
+    overall = {
+        "total_dialogues": total_dialogues,
+        "exact_matches": exact_matches,
+        "exact_match_accuracy": round(
+            exact_matches / total_dialogues,
+            5,
+        ) if total_dialogues > 0 else 0.0,
+    }
+
+    # ========================================================
+    # METRICS BY CRITERION
+    # ========================================================
+
     criteria_metrics = {}
 
     for name, counter in criterion_counters.items():
-        criteria_metrics[name] = calculate_metrics(
-            **counter
-        )
+        criteria_metrics[name] = calculate_metrics(**counter)
 
-    # Общие метрики по всем критериям.
+    # ========================================================
+    # MICRO AVERAGE
+    # ========================================================
+
     total_counter = create_counter()
 
     for counter in criterion_counters.values():
         for key in total_counter:
             total_counter[key] += counter[key]
 
-    overall = calculate_metrics(**total_counter)
+    micro = calculate_metrics(**total_counter)
 
-    # Macro-average: среднее значение метрик по критериям.
+    # ========================================================
+    # MACRO AVERAGE
+    # ========================================================
+
     valid_criteria = [
         metrics
         for metrics in criteria_metrics.values()
@@ -297,7 +374,7 @@ def process_results(input_data):
 
     return {
         "summary": {
-            "total_dialogues": len(input_data),
+            "total_dialogues": total_dialogues,
             "processed_dialogues": processed,
             "invalid_responses": invalid_responses,
             "missing_predictions": missing_predictions,
@@ -306,10 +383,10 @@ def process_results(input_data):
             "criteria_count": len(criteria_metrics),
         },
         "overall": overall,
+        "micro_average": micro,
         "macro_average": macro,
         "criteria": criteria_metrics,
     }
-
 
 # ============================================================
 # OUTPUT

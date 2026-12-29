@@ -13,6 +13,10 @@ from collections import defaultdict
 
 PROJECT_ROOT = Path(__file__).resolve().parent
 
+CRITERION_ALIASES = {
+    "Сотрудник озвучил клиенту, что что для сохранения/назначения привилегий пакета услуг СберПремьер необходимо выполнять критерии":
+        "Сотрудник озвучил клиенту условия сохранения/назначения привилегий пакета услуг СберПремьер",
+}
 
 # ============================================================
 # CLI
@@ -102,17 +106,13 @@ def normalize_answer(value):
     return None
 
 def normalize_criterion_name(name):
-    """
-    Нормализует название критерия:
-    - удаляет пробелы в начале и конце;
-    - заменяет последовательности пробелов, табуляций
-      и переносов строк одним пробелом.
-    """
-
     if not isinstance(name, str):
         return None
 
-    return " ".join(name.split()).replace("ё", "е").replace("Ё", "Е")
+    normalized = " ".join(name.split())
+    normalized = normalized.replace("ё", "е").replace("Ё", "Е")
+
+    return CRITERION_ALIASES.get(normalized, normalized)
 
 # ============================================================
 # METRICS

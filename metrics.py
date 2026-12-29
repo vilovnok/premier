@@ -101,6 +101,18 @@ def normalize_answer(value):
 
     return None
 
+def normalize_criterion_name(name):
+    """
+    Нормализует название критерия:
+    - удаляет пробелы в начале и конце;
+    - заменяет последовательности пробелов, табуляций
+      и переносов строк одним пробелом.
+    """
+
+    if not isinstance(name, str):
+        return None
+
+    return " ".join(name.split())
 
 # ============================================================
 # METRICS
@@ -169,7 +181,12 @@ def is_valid_criterion(name):
     Проверяет, является ли элемент полноценным критерием.
     fork исключается из классификации.
     """
-    return isinstance(name, str) and name.strip().lower() != "fork"
+    normalized_name = normalize_criterion_name(name)
+
+    return (
+        normalized_name is not None
+        and normalized_name.lower() != "fork"
+    )
 
 # ============================================================
 # PROCESSING
@@ -253,7 +270,7 @@ def process_results(input_data):
             if not is_valid_criterion(name):
                 continue
 
-            name = name.strip()
+            name = normalize_criterion_name(name)
 
             if name in prediction_map:
                 duplicate_predictions.add(name)
@@ -261,8 +278,9 @@ def process_results(input_data):
             prediction_map[name] = criterion
 
         # Проверяем дополнительные критерии в ответе модели.
+
         golden_names = {
-            c.get("name", "").strip()
+            normalize_criterion_name(c.get("name"))
             for c in golden_criteria
             if isinstance(c, dict)
             and isinstance(c.get("name"), str)
@@ -290,7 +308,7 @@ def process_results(input_data):
                 dialogue_exact_match = False
                 continue
 
-            name = name.strip()
+            name = normalize_criterion_name(name)
 
             if name not in prediction_map:
                 missing_predictions += 1

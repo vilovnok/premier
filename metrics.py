@@ -192,18 +192,23 @@ def is_valid_criterion(name):
 # PROCESSING
 # ============================================================
 
+def get_dialogue_file_name(item):
+    """Возвращает имя аудиофайла/диалога, если оно есть во входной записи."""
+    for key in ("file_name", "filename", "file", "audio_file"):
+        value = item.get(key)
+        if isinstance(value, str) and value.strip():
+            return value
+
+    return None
+
+
 def process_results(input_data):
     """
     Сопоставляет golden и prediction по названию критерия.
 
-    overall:
-        Доля диалогов, в которых совпали все критерии.
-
-    micro_average:
-        Метрики по всем отдельным сравнениям критериев.
-
-    macro_average:
-        Средние метрики по отдельным критериям.
+    Возвращает:
+        metrics — рассчитанные метрики;
+        errors — диагностические данные для error.json.
     """
 
     criterion_counters = defaultdict(create_counter)
@@ -214,10 +219,26 @@ def process_results(input_data):
     missing_criteria = 0
     invalid_answers = 0
 
-    # Для overall.
     exact_matches = 0
 
-    for item in input_data:
+    errors = {
+        "missing_predictions": [],
+        "missing_criteria": [],
+        "duplicate_predictions": [],
+        "invalid_responses": [],
+        "invalid_answers": [],
+        "invalid_prediction_items": [],
+    }
+
+    for row_index, item in enumerate(input_data):
+        if not isinstance(item, dict):
+            continue
+
+        file_name = get_dialogue_file_name(item)
+        dialogue_info = {
+            "row_index": row_index,
+            "file_name": file_name,
+        }
 
         golden = item.get("golden") or {}
         prediction = item.get("prediction") or {}
@@ -229,10 +250,8 @@ def process_results(input_data):
             and is_valid_criterion(criterion.get("name"))
         ]
 
-        # По умолчанию диалог не считается полностью совпавшим.
         dialogue_exact_match = True
 
-        # Извлекаем ответ модели.
         try:
             prediction_json = extract_json(
                 prediction.get("model_response")
@@ -245,82 +264,121 @@ def process_results(input_data):
                     "В ответе модели отсутствует список criteria"
                 )
 
-        except (ValueError, TypeError, json.JSONDecodeError):
+        except (ValueError, TypeError, json.JSONDecodeError) as exc:
             invalid_responses += 1
+            errors["invalid_responses"].append({
+                **dialogue_info,
+                "error": str(exc),
+                "model_response": prediction.get("model_response"),
+            })
             continue
 
         processed += 1
 
-        # Пустой список критериев не считается полным совпадением.
         if not golden_criteria:
             dialogue_exact_match = False
 
-        # Индексируем предсказания по названию критерия.
+        # Сохраняем исходные названия, чтобы в error.json были видны
+        # реальные формулировки модели и Golden до нормализации.
+        golden_name_entries = []
+        for criterion in golden_criteria:
+            raw_name = criterion.get("name")
+            if isinstance(raw_name, str):
+                golden_name_entries.append({
+                    "original": raw_name,
+                    "normalized": normalize_criterion_name(raw_name),
+                })
+
         prediction_map = {}
+        prediction_name_entries = []
         duplicate_predictions = set()
+        prediction_original_names = defaultdict(list)
 
-        for criterion in prediction_criteria:
-
+        for prediction_index, criterion in enumerate(prediction_criteria):
             if not isinstance(criterion, dict):
                 dialogue_exact_match = False
+                errors["invalid_prediction_items"].append({
+                    **dialogue_info,
+                    "prediction_index": prediction_index,
+                    "value": criterion,
+                })
                 continue
 
-            name = criterion.get("name")
+            raw_name = criterion.get("name")
 
-            if not is_valid_criterion(name):
+            if not is_valid_criterion(raw_name):
                 continue
 
-            name = normalize_criterion_name(name)
+            normalized_name = normalize_criterion_name(raw_name)
+            prediction_name_entries.append({
+                "original": raw_name,
+                "normalized": normalized_name,
+            })
+            prediction_original_names[normalized_name].append(raw_name)
 
-            if name in prediction_map:
-                duplicate_predictions.add(name)
+            if normalized_name in prediction_map:
+                duplicate_predictions.add(normalized_name)
 
-            prediction_map[name] = criterion
-
-        # Проверяем дополнительные критерии в ответе модели.
+            # Сохраняем прежнее поведение метрик: при дубле используется
+            # последнее предсказание с таким нормализованным названием.
+            prediction_map[normalized_name] = criterion
 
         golden_names = {
-            normalize_criterion_name(c.get("name"))
-            for c in golden_criteria
-            if isinstance(c, dict)
-            and isinstance(c.get("name"), str)
+            entry["normalized"] for entry in golden_name_entries
         }
 
-        for name in prediction_map:
-            if name not in golden_names:
+        # Лишние критерии, которые вернула модель, но которых нет в Golden.
+        for normalized_name, raw_names in prediction_original_names.items():
+            if normalized_name not in golden_names:
                 missing_criteria += 1
                 dialogue_exact_match = False
+                errors["missing_criteria"].append({
+                    **dialogue_info,
+                    "prediction_name": raw_names[-1],
+                    "prediction_names": raw_names,
+                    "normalized_name": normalized_name,
+                    "golden_names": [
+                        entry["original"] for entry in golden_name_entries
+                    ],
+                })
 
-        # Дублирующиеся критерии также означают несовпадение.
-        if duplicate_predictions:
+        # Дубли критериев в ответе модели.
+        for normalized_name in duplicate_predictions:
+            errors["duplicate_predictions"].append({
+                **dialogue_info,
+                "normalized_name": normalized_name,
+                "prediction_names": prediction_original_names[normalized_name],
+            })
             dialogue_exact_match = False
 
-        # Сравниваем каждый golden-критерий.
+        # Сравниваем каждый критерий Golden.
         for golden_criterion in golden_criteria:
+            raw_golden_name = golden_criterion.get("name")
 
-            if not isinstance(golden_criterion, dict):
+            if not isinstance(raw_golden_name, str):
                 dialogue_exact_match = False
                 continue
 
-            name = golden_criterion.get("name")
+            normalized_name = normalize_criterion_name(raw_golden_name)
 
-            if not isinstance(name, str):
-                dialogue_exact_match = False
-                continue
-
-            name = normalize_criterion_name(name)
-
-            if name not in prediction_map:
+            if normalized_name not in prediction_map:
                 missing_predictions += 1
                 dialogue_exact_match = False
+                errors["missing_predictions"].append({
+                    **dialogue_info,
+                    "golden_name": raw_golden_name,
+                    "normalized_name": normalized_name,
+                    "prediction_names": [
+                        entry["original"] for entry in prediction_name_entries
+                    ],
+                })
                 continue
 
-            predicted_criterion = prediction_map[name]
+            predicted_criterion = prediction_map[normalized_name]
 
             golden_answer = normalize_answer(
                 golden_criterion.get("answer")
             )
-
             predicted_answer = normalize_answer(
                 predicted_criterion.get("answer")
             )
@@ -328,26 +386,26 @@ def process_results(input_data):
             if golden_answer is None or predicted_answer is None:
                 invalid_answers += 1
                 dialogue_exact_match = False
+                errors["invalid_answers"].append({
+                    **dialogue_info,
+                    "criterion_name": raw_golden_name,
+                    "prediction_name": predicted_criterion.get("name"),
+                    "golden_answer": golden_criterion.get("answer"),
+                    "prediction_answer": predicted_criterion.get("answer"),
+                })
                 continue
 
-            # Сравнение для overall.
             if golden_answer != predicted_answer:
                 dialogue_exact_match = False
 
-            # Счётчики для метрик отдельных критериев.
             update_counter(
-                criterion_counters[name],
+                criterion_counters[normalized_name],
                 golden_answer,
                 predicted_answer,
             )
 
-        # Полное совпадение всех критериев диалога.
         if dialogue_exact_match:
             exact_matches += 1
-
-    # ========================================================
-    # OVERALL — EXACT MATCH ACCURACY
-    # ========================================================
 
     total_dialogues = len(input_data)
 
@@ -360,30 +418,16 @@ def process_results(input_data):
         ) if total_dialogues > 0 else 0.0,
     }
 
-    # ========================================================
-    # METRICS BY CRITERION
-    # ========================================================
-
     criteria_metrics = {}
-
     for name, counter in criterion_counters.items():
         criteria_metrics[name] = calculate_metrics(**counter)
 
-    # ========================================================
-    # MICRO AVERAGE
-    # ========================================================
-
     total_counter = create_counter()
-
     for counter in criterion_counters.values():
         for key in total_counter:
             total_counter[key] += counter[key]
 
     micro = calculate_metrics(**total_counter)
-
-    # ========================================================
-    # MACRO AVERAGE
-    # ========================================================
 
     valid_criteria = [
         metrics
@@ -392,7 +436,6 @@ def process_results(input_data):
     ]
 
     macro = {}
-
     for metric in ("precision", "recall", "f1", "accuracy"):
         macro[metric] = round(
             sum(m[metric] for m in valid_criteria)
@@ -400,7 +443,7 @@ def process_results(input_data):
             5,
         ) if valid_criteria else 0.0
 
-    return {
+    metrics = {
         "summary": {
             "total_dialogues": total_dialogues,
             "processed_dialogues": processed,
@@ -415,6 +458,17 @@ def process_results(input_data):
         "macro_average": macro,
         "criteria": criteria_metrics,
     }
+
+    errors["summary"] = {
+        "missing_predictions": len(errors["missing_predictions"]),
+        "missing_criteria": len(errors["missing_criteria"]),
+        "duplicate_predictions": len(errors["duplicate_predictions"]),
+        "invalid_responses": len(errors["invalid_responses"]),
+        "invalid_answers": len(errors["invalid_answers"]),
+        "invalid_prediction_items": len(errors["invalid_prediction_items"]),
+    }
+
+    return metrics, errors
 
 # ============================================================
 # OUTPUT
@@ -513,6 +567,7 @@ def main():
     metrics_dir.mkdir(parents=True, exist_ok=True)
 
     metrics_path = metrics_dir / "metrics.json"
+    errors_path = metrics_dir / "error.json"
 
     if metrics_path.exists():
         with metrics_path.open("r", encoding="utf-8") as file:
@@ -522,6 +577,12 @@ def main():
             "model": model_name,
             "pools": {},
         }
+
+    if errors_path.exists():
+        with errors_path.open("r", encoding="utf-8") as file:
+            errors_data = json.load(file)
+    else:
+        errors_data = {"model": model_name, "pools": {}}
 
     print(f"Модель: {model_name}")
     print(f"Найдено пулов: {len(result_files)}")
@@ -539,9 +600,10 @@ def main():
         with input_path.open("r", encoding="utf-8") as file:
             results = json.load(file)
 
-        pool_metrics = process_results(results)
+        pool_metrics, pool_errors = process_results(results)
 
         metrics_data["pools"][pool] = pool_metrics
+        errors_data["pools"][pool] = pool_errors
 
         print(
             f"Обработано диалогов: "
@@ -556,7 +618,16 @@ def main():
             indent=2,
         )
 
+    with errors_path.open("w", encoding="utf-8") as file:
+        json.dump(
+            errors_data,
+            file,
+            ensure_ascii=False,
+            indent=2,
+        )
+
     print(f"\nМетрики сохранены: {metrics_path}")
+    print(f"Диагностика сохранена: {errors_path}")
 
 
 if __name__ == "__main__":
